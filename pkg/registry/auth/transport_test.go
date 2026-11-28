@@ -3,7 +3,6 @@ package auth_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -140,7 +139,9 @@ func TestSameOriginRedirectPreservesCaseAndIsBounded(t *testing.T) {
 			if r.Header.Get("Authorization") != "Basic "+credential {
 				t.Error("same-origin credentials lost")
 			}
-			fmt.Fprintf(w, `{"token":%q}`, token)
+			if err := writeFixtureJSON(w, map[string]string{"token": token}); err != nil {
+				t.Errorf("write token response: %v", err)
+			}
 		case "/Loop":
 			http.Redirect(w, r, "/Loop", http.StatusFound)
 		default:
@@ -169,13 +170,16 @@ func TestBoundedBodiesStatusAndTimeout(t *testing.T) {
 				server, ca := registrytest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch mode {
 					case "oversize":
-						fmt.Fprint(w, strings.Repeat("x", (1<<20)+1))
+						if err := writeFixtureRaw(w, http.StatusOK, "text/plain; charset=utf-8", strings.Repeat("x", (1<<20)+1)); err != nil {
+							t.Errorf("write oversized response: %v", err)
+						}
 					case "timeout":
 						<-r.Context().Done()
 					case "status":
 						w.Header().Set(auth.ChallengeHeader, secret)
-						w.WriteHeader(503)
-						fmt.Fprint(w, secret)
+						if err := writeFixtureRaw(w, http.StatusServiceUnavailable, "text/plain; charset=utf-8", secret); err != nil {
+							t.Errorf("write unavailable response: %v", err)
+						}
 					}
 				}))
 				client, err := auth.NewClient(auth.ClientOptions{CAFile: ca, Timeout: 100 * time.Millisecond})
@@ -205,7 +209,11 @@ func TestBoundedBodiesStatusAndTimeout(t *testing.T) {
 
 func TestCAParseOnceStrictAndInstanceIsolated(t *testing.T) {
 	token := registrytest.Random(t)
-	server, ca := registrytest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"token":%q}`, token) }))
+	server, ca := registrytest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := writeFixtureJSON(w, map[string]string{"token": token}); err != nil {
+			t.Errorf("write token response: %v", err)
+		}
+	}))
 	_, otherCA := registrytest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	client, err := auth.NewClient(auth.ClientOptions{CAFile: ca})
 	if err != nil {

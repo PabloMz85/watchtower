@@ -2,7 +2,7 @@ package container
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,7 +43,10 @@ func TestNewClientDefaultRegistryAndInjectedPullCache(t *testing.T) {
 			w.WriteHeader(401)
 		case r.URL.Path == "/Token":
 			tokens.Add(1)
-			fmt.Fprintf(w, `{"token":%q}`, token)
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]string{"token": token}); err != nil {
+				t.Errorf("write token response: %v", err)
+			}
 		case r.Method == http.MethodHead:
 			heads.Add(1)
 			w.Header().Set(digest.ContentDigestHeader, "sha256:test")

@@ -14,6 +14,13 @@ import (
 )
 
 func TestRegistryCAFailsStartupBeforeDocker(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(executable) {
+		t.Fatal("test executable path must be absolute")
+	}
 	for _, data := range []string{"", "not a PEM certificate"} {
 		t.Run(data, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "registry-ca.pem")
@@ -31,7 +38,10 @@ func TestRegistryCAFailsStartupBeforeDocker(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			process := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunOnceHelper$")
+			// Only the OS-reported test executable and a constant selector are executed.
+			// The forged-argv0 regression below verifies that caller argv cannot select it.
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+			process := exec.CommandContext(ctx, executable, "-test.run=^TestRunOnceHelper$")
 			for _, entry := range os.Environ() {
 				if !strings.HasPrefix(entry, "DOCKER_") && !strings.HasPrefix(entry, "WATCHTOWER_") {
 					process.Env = append(process.Env, entry)
@@ -50,4 +60,12 @@ func TestRegistryCAFailsStartupBeforeDocker(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRegistryCAStartupIgnoresForgedArgvZero(t *testing.T) {
+	// Keep this test serial: it changes process-global argv only for its duration.
+	original := os.Args
+	os.Args = append([]string{filepath.Join(t.TempDir(), "untrusted-argv0")}, original[1:]...)
+	t.Cleanup(func() { os.Args = original })
+	t.Run("startup with forged argv0", TestRegistryCAFailsStartupBeforeDocker)
 }

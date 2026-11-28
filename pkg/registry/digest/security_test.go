@@ -2,7 +2,7 @@ package digest_test
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -41,7 +41,10 @@ func TestSharedTrustCacheAndRejectionRefresh(t *testing.T) {
 			w.WriteHeader(401)
 		case r.URL.Path == "/Token":
 			tokens.Add(1)
-			fmt.Fprintf(w, `{"token":%q,"expires_in":120}`, token)
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_in": 120}); err != nil {
+				t.Errorf("write token response: %v", err)
+			}
 		case r.Method == http.MethodHead:
 			heads.Add(1)
 			if reject.Load() {

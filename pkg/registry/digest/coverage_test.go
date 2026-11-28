@@ -3,6 +3,7 @@ package digest_test
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -268,7 +269,10 @@ func TestCoverageDigestComparisonAndInvalidationError(t *testing.T) {
 			w.Header().Set(auth.ChallengeHeader, `Bearer realm="`+endpoint+`/token",service="Fixture"`)
 			w.WriteHeader(http.StatusUnauthorized)
 		case "/token":
-			fmt.Fprintf(w, `{"token":%q,"expires_in":120}`, bearer)
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"token": bearer, "expires_in": 120}); err != nil {
+				t.Errorf("write token response: %v", err)
+			}
 		case "/v2/team/image/manifests/tag":
 			heads.Add(1)
 			if r.Method != http.MethodHead || r.Header.Get("Authorization") != "Bearer "+bearer {

@@ -2,7 +2,7 @@ package auth
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -33,7 +33,10 @@ func TestRejectedAuthorizationSurvivesRouteEvictionAndLateRejection(t *testing.T
 			return
 		}
 		calls.Add(1)
-		fmt.Fprintf(w, `{"token":%q}`, token.Load().(string))
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]string{"token": token.Load().(string)}); err != nil {
+			t.Errorf("write token response: %v", err)
+		}
 	}))
 	endpoint = server.URL
 	c, err := NewClient(ClientOptions{CAFile: ca, Clock: clock})

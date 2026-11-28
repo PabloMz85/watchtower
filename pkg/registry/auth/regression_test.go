@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -48,9 +49,21 @@ func TestTokenResponseLifetimeValidation(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			localClock := registrytest.NewClock()
 			var calls atomic.Int64
+			// Keep JSON field types and integer precision, including invalid lifetimes.
+			var response map[string]json.RawMessage
+			if err := json.Unmarshal([]byte("{"+strings.TrimPrefix(test.extra, ",")+"}"), &response); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			response["token"], err = json.Marshal(token)
+			if err != nil {
+				t.Fatal(err)
+			}
 			server, ca := registrytest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				fmt.Fprintf(w, `{"token":%q%s}`, token, test.extra)
+				if err := writeFixtureJSON(w, response); err != nil {
+					t.Errorf("write token response: %v", err)
+				}
 			}))
 			client, err := auth.NewClient(auth.ClientOptions{Clock: localClock, CAFile: ca})
 			if err != nil {
@@ -101,7 +114,12 @@ func TestMalformedTokenResponseIsNeverCached(t *testing.T) {
 	for _, body := range []string{`{`, `{}`, `null`, `{"token":""}`, `{"token":"bad token"}`, `{"token":"bad\r\nheader"}`, `{"token":7}`, `{"token":"` + token + `"} trailing`, `{"token":"` + strings.Repeat("x", 16385) + `"}`, `{"token":"` + token + `","access_token":"` + registrytest.Random(t) + `"}`} {
 		t.Run(fmt.Sprintf("body-%d", len(body)), func(t *testing.T) {
 			var calls atomic.Int64
-			server, ca := registrytest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); fmt.Fprint(w, body) }))
+			server, ca := registrytest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if err := writeFixtureRaw(w, http.StatusOK, "application/json", body); err != nil {
+					t.Errorf("write malformed response: %v", err)
+				}
+			}))
 			client, err := auth.NewClient(auth.ClientOptions{CAFile: ca})
 			if err != nil {
 				t.Fatal(err)
@@ -130,7 +148,9 @@ func TestScopeRealmServiceAndCredentialVersionIsolation(t *testing.T) {
 	var calls atomic.Int64
 	server, ca := registrytest.New(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		fmt.Fprintf(w, `{"access_token":%q}`, token)
+		if err := writeFixtureJSON(w, map[string]string{"access_token": token}); err != nil {
+			t.Errorf("write token response: %v", err)
+		}
 	}))
 	client, err := auth.NewClient(auth.ClientOptions{CAFile: ca})
 	if err != nil {
@@ -206,7 +226,9 @@ func TestCacheErrorsAndTamperingFailClosed(t *testing.T) {
 					w.WriteHeader(401)
 					return
 				}
-				fmt.Fprintf(w, `{"token":%q}`, token)
+				if err := writeFixtureJSON(w, map[string]string{"token": token}); err != nil {
+					t.Errorf("write token response: %v", err)
+				}
 			}))
 			endpoint = server.URL
 			client, err := auth.NewClient(auth.ClientOptions{Clock: clock, Cache: backend, CAFile: ca})
@@ -225,12 +247,7 @@ func TestCacheErrorsAndTamperingFailClosed(t *testing.T) {
 			}
 			header, err := client.GetToken(ctx, c, credential)
 			if mode == "get" || mode == "set" {
-				if err == nil || header != "" {
-					t.Fatal("backend failure bypassed auth")
-				}
-				if strings.Contains(err.Error(), "sensitive") {
-					t.Fatal("backend details leaked")
-				}
+				requireSanitizedCacheFailure(t, header, err, token, credential, "sensitive")
 				return
 			}
 			if err != nil {
@@ -254,13 +271,20 @@ func TestCacheErrorsAndTamperingFailClosed(t *testing.T) {
 				}
 			}
 			header, err = client.GetToken(ctx, c, credential)
-			if err == nil || header != "" {
-				t.Fatal("untrusted or rejected backend entry was reused")
-			}
-			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), credential) || strings.Contains(err.Error(), "sensitive") {
-				t.Fatal("secret leaked in error")
-			}
+			requireSanitizedCacheFailure(t, header, err, token, credential, "sensitive")
 		})
+	}
+}
+
+func requireSanitizedCacheFailure(t *testing.T, header string, err error, secrets ...string) {
+	t.Helper()
+	if err == nil || header != "" {
+		t.Fatal("untrusted or rejected backend entry was reused")
+	}
+	for _, secret := range secrets {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatal("secret leaked in error")
+		}
 	}
 }
 
@@ -278,7 +302,9 @@ func TestConcurrentMissesReuseTokenAndWaitersCancel(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		fmt.Fprintf(w, `{"token":%q}`, token)
+		if err := writeFixtureJSON(w, map[string]string{"token": token}); err != nil {
+			t.Errorf("write token response: %v", err)
+		}
 	}))
 	client, err := auth.NewClient(auth.ClientOptions{CAFile: ca})
 	if err != nil {

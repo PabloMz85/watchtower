@@ -2,7 +2,6 @@ package auth_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -32,7 +31,9 @@ func TestInstanceTokenCacheIdentityAndDefaultExpiry(t *testing.T) {
 			return
 		}
 		tokenCalls.Add(1)
-		fmt.Fprintf(w, `{"token":%q}`, token)
+		if err := writeFixtureJSON(w, map[string]string{"token": token}); err != nil {
+			t.Errorf("write token response: %v", err)
+		}
 	}))
 	endpoint = server.URL
 	client, err := auth.NewClient(auth.ClientOptions{Clock: clock, CAFile: ca})
