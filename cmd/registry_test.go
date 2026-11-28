@@ -40,7 +40,7 @@ func TestRegistryCAFailsStartupBeforeDocker(t *testing.T) {
 			defer cancel()
 			// Only the OS-reported test executable and a constant selector are executed.
 			// The forged-argv0 regression below verifies that caller argv cannot select it.
-			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command, go_subproc_rule-subproc
 			process := exec.CommandContext(ctx, executable, "-test.run=^TestRunOnceHelper$")
 			for _, entry := range os.Environ() {
 				if !strings.HasPrefix(entry, "DOCKER_") && !strings.HasPrefix(entry, "WATCHTOWER_") {
