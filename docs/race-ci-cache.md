@@ -1,8 +1,9 @@
 # Race CI cache (adapted from upstream #2131)
 
-This branch includes the reviewed Clock prerequisite to share the approved Go
-security pins without leaving an integration conflict at the setup-go step.
-Merge `feat/2129-clock` first; the CI feature itself does not use Clock.
+The reviewed Clock prerequisite and Go security pins are already integrated
+in `main`. This branch retains them when synchronizing with `main`; the CI
+cache feature itself does not use Clock. The current baseline also includes
+the registry-auth fixes and cross-package coverage from PR #29.
 
 Only the existing `test` job in `.github/workflows/pull-request.yml` gets an
 explicit cache. `setup-go@v7` already caches both `GOMODCACHE` and `GOCACHE`, but
@@ -80,7 +81,7 @@ root, export the original reviewed workflow and fetch the pinned metadata:
 
 ```bash
 scratch="$(mktemp -d "${TMPDIR:?}/race-cache.XXXXXX")"
-git show 3ee5a5953a13a48aa9375cc63e485aef17771624:.github/workflows/pull-request.yml > "$scratch/baseline.yml"
+git show 24db04d1c12e7cf28f2c1d4db95f652d45424149:.github/workflows/pull-request.yml > "$scratch/baseline.yml"
 curl -fsSL https://raw.githubusercontent.com/actions/cache/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/action.yml -o "$scratch/action.yml"
 python3 -m venv "$scratch/venv"
 "$scratch/venv/bin/python" -m pip install PyYAML==6.0.3
@@ -90,7 +91,8 @@ go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/pull
 
 The parsed-YAML check permits only the two cache steps, test-job `cache: false`
 and approved setup-go/matrix version-only updates to 1.27.4 relative to that
-explicit baseline. It also checks current module/CI/source-builder Go pins and
+explicit baseline, including the unconditional `-coverpkg=./...` test command
+inherited from `main`. It also checks current module/CI/source-builder Go pins and
 the pinned action input/runtime
 contract, rejects isolated mutations (missing cache, unsafe keys, missing build
 path, duplicate ownership, skipped tests and trigger changes), and executes
