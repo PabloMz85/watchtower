@@ -85,7 +85,10 @@ git show 24db04d1c12e7cf28f2c1d4db95f652d45424149:.github/workflows/pull-request
 curl -fsSL https://raw.githubusercontent.com/actions/cache/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/action.yml -o "$scratch/action.yml"
 python3 -m venv "$scratch/venv"
 "$scratch/venv/bin/python" -m pip install PyYAML==6.0.3
-"$scratch/venv/bin/python" scripts/test-race-cache.py --baseline "$scratch/baseline.yml" --action-metadata "$scratch/action.yml"
+"$scratch/venv/bin/python" -B scripts/test-race-cache.py --baseline "$scratch/baseline.yml" --action-metadata "$scratch/action.yml"
+"$scratch/venv/bin/python" -B -O scripts/test-race-cache.py --baseline "$scratch/baseline.yml" --action-metadata "$scratch/action.yml"
+"$scratch/venv/bin/python" -B scripts/test-race-cache-regression.py --baseline "$scratch/baseline.yml" --action-metadata "$scratch/action.yml"
+"$scratch/venv/bin/python" -B -O scripts/test-race-cache-regression.py --baseline "$scratch/baseline.yml" --action-metadata "$scratch/action.yml"
 go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/pull-request.yml
 ```
 
@@ -101,3 +104,29 @@ fixtures, including a command-injection sentinel. `bash -n` is also executed;
 actionlint uses ShellCheck when available. Windows path probes on a macOS Bash
 are not a hosted Windows run. If the baseline/toolchain is intentionally
 changed separately, review and export that new baseline explicitly.
+
+The checker uses explicit validation exceptions, not Python `assert`, so its
+policy checks and shell-output checks remain enabled under `python -O`.
+YAML input is limited to 1 MiB and parsed by a restricted `SafeLoader`: plain
+scalars stay strings (including `on`, `false` and versions), while explicit
+non-basic tags, Python object tags, multiple documents and non-mapping roots
+are rejected. The loader configuration is local and does not modify PyYAML's
+global resolvers or constructors.
+
+Shell probes require a POSIX host with Bash in the OS default search path.
+They still execute the workflow's real discovery body and all ten path/error
+fixtures, but only after matching its independently reviewed SHA-256 digest.
+A legitimate change to that body requires source review, updating
+`DISCOVERY_SHA256`, and rerunning both normal and optimized regressions; do
+not automatically trust a new digest taken from an unreviewed workflow.
+The interpreter is an absolute regular executable, child processes receive a
+minimal owned environment rather than inherited credentials or `BASH_ENV`,
+and every Bash invocation has a five-second timeout. The default-branch
+workflow, cache action and publication settings are not changed by this
+local-checker hardening.
+
+Only the generic Bandit import audit (`B404`) and the two audited process calls
+(`B603`) have per-line, per-rule annotations. They apply after the executable,
+body, environment and timeout checks above; assertions and YAML rules remain
+enabled, and no test tree or file is excluded. The regressions must still
+reject unreviewed shell and skipped tests with these annotations present.

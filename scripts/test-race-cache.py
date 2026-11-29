@@ -3,17 +3,55 @@
 
 import argparse
 import copy
+import hashlib
 import os
 from pathlib import Path
-import subprocess
+import shutil
+import subprocess  # nosec B404 # Only reviewed, digest-pinned Bash fixtures below.
 import tempfile
 
 import yaml
 
 
-# BaseLoader keeps GitHub's `on` key and scalar values independent of YAML 1.1.
+def require(condition, message):
+    """Keep acceptance checks active even when Python optimization is enabled."""
+    if not condition:
+        raise ValueError(message)
+
+
+class WorkflowLoader(yaml.SafeLoader):
+    """Accept only YAML strings, sequences and mappings, without implicit typing."""
+
+    # Actions' `on`, booleans and version-looking scalars must remain text.
+    yaml_implicit_resolvers = {}
+    yaml_multi_constructors = {}
+    yaml_constructors = {
+        tag: yaml.SafeLoader.yaml_constructors[tag]
+        for tag in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:seq", "tag:yaml.org,2002:map", None)
+    }
+
+    def compose_node(self, parent, index):
+        # Validate keys and collection nodes before SafeConstructor can flatten merges.
+        node = super().compose_node(parent, index)
+        if node is None:
+            raise ValueError("YAML composition did not produce a node")
+        require(node.tag in self.yaml_constructors, f"Unsupported YAML tag: {node.tag}")
+        return node
+
+
 def load(path):
-    return yaml.load(Path(path).read_text(), Loader=yaml.BaseLoader)
+    # Bound input before parsing, and reject constructors outside the basic data model.
+    limit = 1024 * 1024
+    with Path(path).open("rb") as stream:
+        raw = stream.read(limit + 1)
+    require(len(raw) <= limit, "YAML input exceeds 1 MiB")
+    loader = WorkflowLoader(raw.decode("utf-8"))
+    try:
+        document = loader.get_single_data()
+    finally:
+        loader.dispose()
+    require(isinstance(document, dict), "YAML input must contain one mapping")
+    return document
 
 
 CACHE_ACTION = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
@@ -25,6 +63,25 @@ PREFIX = (
 )
 KEY = PREFIX + "${{ hashFiles('go.mod', 'go.sum') }}"
 PATHS = "${{ steps.race-cache-paths.outputs.gomodcache }}\n${{ steps.race-cache-paths.outputs.gocache }}\n"
+# This fixture may execute only the reviewed discovery body, never arbitrary YAML shell.
+DISCOVERY_SHA256 = "7730d43fc82793a2675469ef09daaae5a1d7bb359e439dc157367b4567da4b7a"
+
+
+def reviewed_shell(script):
+    require(isinstance(script, str), "Discovery shell must be text")
+    require(hashlib.sha256(script.encode("utf-8")).hexdigest() == DISCOVERY_SHA256,
+            "Unreviewed discovery shell; review changes before updating its digest")
+
+
+def bash_path():
+    # Do not select an interpreter from the caller's potentially poisoned PATH.
+    located = shutil.which("bash", path=os.defpath)
+    if located is None:
+        raise ValueError("Bash must exist in the OS default search path")
+    require(Path(located).is_absolute(), "Bash must have an absolute path")
+    executable = Path(located).resolve(strict=True)
+    require(executable.is_file() and os.access(executable, os.X_OK), "Bash must be an executable regular file")
+    return str(executable)
 
 
 def expected_workflow(baseline):
@@ -41,50 +98,51 @@ def expected_workflow(baseline):
 
 
 def toolchain_probes(root):
-    assert f"\ngo {GO_VERSION}\n" in (root / "go.mod").read_text(), "module must require the fixed toolchain"
+    require(f"\ngo {GO_VERSION}\n" in (root / "go.mod").read_text(), "module must require the fixed toolchain")
     for name in ("Dockerfile.self-contained", "Dockerfile.dev-self-contained"):
-        assert f"FROM --platform=$BUILDPLATFORM {GO_BUILDER} AS builder" in (root / "dockerfiles" / name).read_text().splitlines(), "source builders must use the verified patched Go tag and digest"
+        require(f"FROM --platform=$BUILDPLATFORM {GO_BUILDER} AS builder" in (root / "dockerfiles" / name).read_text().splitlines(), "source builders must use the verified patched Go tag and digest")
     for name in ("pull-request.yml", "release.yml", "release-dev.yaml", "publish-docs.yml"):
         workflow = load(root / ".github/workflows" / name)
         for job in workflow["jobs"].values():
             for step in job.get("steps", []):
                 if step.get("uses") == "actions/setup-go@v7":
-                    assert step["with"]["go-version"] == GO_VERSION, "CI Go pin must match the fixed compiler"
-    assert load(root / ".circleci/config.yml")["jobs"]["build"]["docker"] == [{"image": f"cimg/go:{GO_VERSION}"}], "CircleCI image must use the verified patched Go tag"
+                    require(step["with"]["go-version"] == GO_VERSION, "CI Go pin must match the fixed compiler")
+    require(load(root / ".circleci/config.yml")["jobs"]["build"]["docker"] == [{"image": f"cimg/go:{GO_VERSION}"}], "CircleCI image must use the verified patched Go tag")
     print("PASS fixed module/CI/Docker builder toolchain pins")
 
 
 def check(workflow, baseline, metadata):
     steps = workflow["jobs"]["test"]["steps"]
     caches = [s for s in steps if s.get("uses", "").startswith("actions/cache@")]
-    assert len(caches) == 1, "test job must own exactly one explicit race cache"
+    require(len(caches) == 1, "test job must own exactly one explicit race cache")
     cache = caches[0]
-    assert cache["uses"] == CACHE_ACTION, "cache action must match verified immutable release"
-    assert set(cache) == {"name", "uses", "with"}, "cache must not gate execution or add env/credentials"
-    assert cache["with"] == {"path": PATHS, "key": KEY, "restore-keys": PREFIX + "\n"}, "cache paths/keys must isolate version, platform, architecture and race mode"
-    assert set(cache["with"]) <= set(metadata["inputs"]), "unrecognized action input"
-    assert metadata["runs"] == {
+    require(cache["uses"] == CACHE_ACTION, "cache action must match verified immutable release")
+    require(set(cache) == {"name", "uses", "with"}, "cache must not gate execution or add env/credentials")
+    require(cache["with"] == {"path": PATHS, "key": KEY, "restore-keys": PREFIX + "\n"}, "cache paths/keys must isolate version, platform, architecture and race mode")
+    require(set(cache["with"]) <= set(metadata["inputs"]), "unrecognized action input")
+    require(metadata["runs"] == {
         "using": "node24", "main": "dist/restore/index.js",
         "post": "dist/save/index.js", "post-if": "success()",
-    }, "unexpected pinned action runtime/entrypoints"
+    }, "unexpected pinned action runtime/entrypoints")
     paths = [s for s in steps if s.get("id") == "race-cache-paths"]
-    assert len(paths) == 1, "cache paths must be discovered after setup-go"
+    require(len(paths) == 1, "cache paths must be discovered after setup-go")
     paths = paths[0]
-    assert set(paths) == {"name", "id", "shell", "run"}, "unexpected cache discovery behavior"
-    assert paths["shell"] == "bash", "cache discovery must use portable explicit Bash"
-    assert "${{" not in paths["run"], "no expression interpolation into shell source"
+    require(set(paths) == {"name", "id", "shell", "run"}, "unexpected cache discovery behavior")
+    require(paths["shell"] == "bash", "cache discovery must use portable explicit Bash")
+    reviewed_shell(paths["run"])
+    require("${{" not in paths["run"], "no expression interpolation into shell source")
     setup = next(s for s in steps if s.get("uses") == "actions/setup-go@v7")
-    assert workflow["jobs"]["test"]["strategy"]["matrix"]["go-version"] == [setup["with"]["go-version"]], "cache matrix version must match the installed pinned toolchain"
-    assert setup["with"]["cache"] == "false", "avoid duplicate setup-go cache ownership"
+    require(workflow["jobs"]["test"]["strategy"]["matrix"]["go-version"] == [setup["with"]["go-version"]], "cache matrix version must match the installed pinned toolchain")
+    require(setup["with"]["cache"] == "false", "avoid duplicate setup-go cache ownership")
     tests = next(s for s in steps if s.get("name") == "Run tests")
-    assert steps.index(setup) < steps.index(paths) < steps.index(cache) < steps.index(tests), "cache must precede unconditional tests"
+    require(steps.index(setup) < steps.index(paths) < steps.index(cache) < steps.index(tests), "cache must precede unconditional tests")
 
     # Only the two cache steps, ownership flag and approved Go pins may change.
     normalized = copy.deepcopy(workflow)
     normalized_steps = normalized["jobs"]["test"]["steps"]
     normalized_steps[:] = [s for s in normalized_steps if s != paths and s != cache]
     next(s for s in normalized_steps if s.get("uses") == "actions/setup-go@v7")["with"].pop("cache")
-    assert normalized == expected_workflow(baseline), "existing jobs, tests, integration, coverage, triggers and permissions must be preserved apart from approved Go pins"
+    require(normalized == expected_workflow(baseline), "existing jobs, tests, integration, coverage, triggers and permissions must be preserved apart from approved Go pins")
     return paths["run"]
 
 
@@ -120,17 +178,22 @@ def negative_probes(workflow, baseline, metadata):
         mutate(candidate)
         try:
             check(candidate, baseline, metadata)
-        except AssertionError as error:
+        except ValueError as error:
             print(f"REJECT {name}: {error}")
         else:
-            raise AssertionError(f"mutation survived: {name}")
+            raise ValueError(f"mutation survived: {name}")
 
 
 def bash_probes(script):
     # Execute the YAML's actual shell, not a Python reimplementation. A tiny go
     # process supplies controlled stdout to exercise Windows paths and bad data.
+    reviewed_shell(script)
+    bash = bash_path()
     with tempfile.TemporaryDirectory(prefix="race-cache-", dir=os.environ.get("TMPDIR")) as tmp:
         root = Path(tmp)
+        # No inherited credentials, BASH_ENV, loader hooks or user PATH entries.
+        base_env = {"PATH": os.pathsep.join([str(root), os.defpath]), "HOME": str(root),
+                    "TMPDIR": str(root), "LC_ALL": "C"}
         go = root / "go"
         go.write_text('''#!/bin/bash
 case "$*" in
@@ -141,7 +204,10 @@ esac
 exit "${PROBE_STATUS:-0}"
 ''')
         go.chmod(0o755)
-        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+        subprocess.run(  # nosec B603 # Absolute Bash, pinned body, clean env and timeout.
+            [bash, "-n"], input=script, text=True, check=True, env=base_env,
+            capture_output=True, timeout=5,
+        )
         cases = [
             ("linux", "/home/runner/go/pkg/mod", "/home/runner/.cache/go-build", True),
             ("macos-spaces", "/Users/runner/go/pkg/mod", "/Users/runner/Library/Caches/Go Build", True),
@@ -157,15 +223,17 @@ exit "${PROBE_STATUS:-0}"
         for name, mod, build, success in cases:
             output = root / "github-output"
             output.write_text("")
-            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+            env = dict(base_env,
                        GITHUB_OUTPUT=str(output), PROBE_MOD=mod, PROBE_BUILD=build,
                        PROBE_STATUS="7" if name == "go-error" else "0")
-            result = subprocess.run(["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", script],
-                                    cwd=root, env=env, text=True, capture_output=True)
-            assert (result.returncode == 0) == success, (name, result.stderr)
+            result = subprocess.run(  # nosec B603 # Same reviewed body; fixture data is never shell source.
+                [bash, "--noprofile", "--norc", "-euo", "pipefail", "-c", script],
+                cwd=root, env=env, text=True, capture_output=True, timeout=5,
+            )
+            require((result.returncode == 0) == success, (name, result.stderr))
             expected = f"gomodcache={mod.removesuffix(chr(13))}\ngocache={build.removesuffix(chr(13))}\n" if success else ""
-            assert output.read_text() == expected, (name, output.read_text())
-            assert not (root / "PWNED").exists(), "shell data was executed"
+            require(output.read_text() == expected, (name, output.read_text()))
+            require(not (root / "PWNED").exists(), "shell data was executed")
             print(f"PASS bash/{name}")
 
 
