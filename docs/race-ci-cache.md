@@ -125,8 +125,16 @@ and every Bash invocation has a five-second timeout. The default-branch
 workflow, cache action and publication settings are not changed by this
 local-checker hardening.
 
-Only the generic Bandit import audit (`B404`) and the two audited process calls
+The generic Bandit import audit (`B404`) and the two audited process calls
 (`B603`) have per-line, per-rule annotations. They apply after the executable,
 body, environment and timeout checks above; assertions and YAML rules remain
 enabled, and no test tree or file is excluded. The regressions must still
 reject unreviewed shell and skipped tests with these annotations present.
+The same calls have exact-rule Opengrep annotations for its nonliteral-process
+audit and argument-taint audit. Those patterns do not model the reviewed digest
+check; they do not justify executing an arbitrary YAML body. The digest guard,
+absolute interpreter, minimal environment and finite timeout remain mandatory,
+and unsafe-mutation regressions retain all annotations. Loader configuration
+is isolated per instance as well as from PyYAML's global tables. The probe
+runner explicitly uses `check=False` only where nonzero results are intentional
+negative fixtures and are subsequently checked against the expected outcome.

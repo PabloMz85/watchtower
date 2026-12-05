@@ -1,17 +1,15 @@
-#!/usr/bin/env python3
 """Behavioral regressions for the local race-cache checker, including Python -O."""
 
 import argparse
 import copy
-from contextlib import redirect_stdout
 import io
 import os
-from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 from unittest import mock
-
 
 OPTIONS = argparse.Namespace()
 
@@ -63,9 +61,8 @@ class RaceCacheRegression(unittest.TestCase):
 
     def test_yaml_rejects_invalid_roots_and_explicit_typed_tags(self):
         for text in ("- value\n", "", "flag: !!bool false\n", "value: !!int 42\n", "on: push\n---\non: pull_request\n"):
-            with self.subTest(text=text):
-                with self.assertRaises((ValueError, self.module["yaml"].YAMLError)):
-                    self.load_text(text)
+            with self.subTest(text=text), self.assertRaises((ValueError, self.module["yaml"].YAMLError)):
+                self.load_text(text)
 
     def test_explicit_merge_is_not_an_allowed_basic_tag(self):
         with self.assertRaises((ValueError, self.module["yaml"].YAMLError)):
@@ -100,6 +97,16 @@ class RaceCacheRegression(unittest.TestCase):
         self.assertEqual(yaml.SafeLoader.yaml_implicit_resolvers, resolvers)
         self.assertEqual(yaml.safe_load("flag: false\n"), {"flag": False})
 
+    def test_workflow_loader_configuration_is_isolated_per_instance(self):
+        loader_type = self.module["WorkflowLoader"]
+        first, second = loader_type("on: false\n"), loader_type("on: false\n")
+        try:
+            for name in ("yaml_constructors", "yaml_multi_constructors", "yaml_implicit_resolvers"):
+                self.assertIsNot(getattr(first, name), getattr(second, name))
+        finally:
+            first.dispose()
+            second.dispose()
+
     def test_yaml_input_size_is_bounded(self):
         with self.assertRaisesRegex(ValueError, "exceeds"):
             self.load_text("value: " + "x" * (1024 * 1024))
@@ -118,10 +125,12 @@ class RaceCacheRegression(unittest.TestCase):
             decoy = Path(temporary) / "bash"
             decoy.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
             decoy.chmod(0o755)
-            with mock.patch.dict(os.environ, {"PATH": temporary, "BASH_ENV": "/untrusted/startup", "RACE_ENV_CANARY": "not inherited"}):
-                with mock.patch.object(process, "run", wraps=process.run) as launch:
-                    with redirect_stdout(io.StringIO()):
-                        self.module["bash_probes"](script)
+            with (
+                mock.patch.dict(os.environ, {"PATH": temporary, "BASH_ENV": "/untrusted/startup", "RACE_ENV_CANARY": "not inherited"}),
+                mock.patch.object(process, "run", wraps=process.run) as launch,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.module["bash_probes"](script)
         self.assertEqual(launch.call_count, 11)
         for call in launch.call_args_list:
             self.assertTrue(Path(call.args[0][0]).is_absolute())
@@ -133,9 +142,11 @@ class RaceCacheRegression(unittest.TestCase):
     def test_wrong_shell_output_is_rejected_even_with_python_optimization(self):
         process = self.module["subprocess"]
         script = self.module["check"](self.workflow, self.baseline, self.metadata)
-        with mock.patch.object(process, "run", return_value=process.CompletedProcess([], 0, stdout="", stderr="")):
-            with self.assertRaises(ValueError):
-                self.module["bash_probes"](script)
+        with (
+            mock.patch.object(process, "run", return_value=process.CompletedProcess([], 0, stdout="", stderr="")),
+            self.assertRaises(ValueError),
+        ):
+            self.module["bash_probes"](script)
 
 
 def main():

@@ -5,10 +5,10 @@ import argparse
 import copy
 import hashlib
 import os
-from pathlib import Path
 import shutil
 import subprocess  # nosec B404 # Only reviewed, digest-pinned Bash fixtures below.
 import tempfile
+from pathlib import Path
 
 import yaml
 
@@ -22,13 +22,15 @@ def require(condition, message):
 class WorkflowLoader(yaml.SafeLoader):
     """Accept only YAML strings, sequences and mappings, without implicit typing."""
 
-    # Actions' `on`, booleans and version-looking scalars must remain text.
-    yaml_implicit_resolvers = {}
-    yaml_multi_constructors = {}
-    yaml_constructors = {
-        tag: yaml.SafeLoader.yaml_constructors[tag]
-        for tag in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:seq", "tag:yaml.org,2002:map", None)
-    }
+    def __init__(self, stream):
+        super().__init__(stream)
+        # Actions scalars stay text; isolate configuration per loader, not globally.
+        self.yaml_implicit_resolvers = {}
+        self.yaml_multi_constructors = {}
+        self.yaml_constructors = {
+            tag: yaml.SafeLoader.yaml_constructors[tag]
+            for tag in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:seq", "tag:yaml.org,2002:map", None)
+        }
 
     def compose_node(self, parent, index):
         # Validate keys and collection nodes before SafeConstructor can flatten merges.
@@ -204,6 +206,7 @@ esac
 exit "${PROBE_STATUS:-0}"
 ''')
         go.chmod(0o755)
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         subprocess.run(  # nosec B603 # Absolute Bash, pinned body, clean env and timeout.
             [bash, "-n"], input=script, text=True, check=True, env=base_env,
             capture_output=True, timeout=5,
@@ -226,9 +229,10 @@ exit "${PROBE_STATUS:-0}"
             env = dict(base_env,
                        GITHUB_OUTPUT=str(output), PROBE_MOD=mod, PROBE_BUILD=build,
                        PROBE_STATUS="7" if name == "go-error" else "0")
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
             result = subprocess.run(  # nosec B603 # Same reviewed body; fixture data is never shell source.
-                [bash, "--noprofile", "--norc", "-euo", "pipefail", "-c", script],
-                cwd=root, env=env, text=True, capture_output=True, timeout=5,
+                [bash, "--noprofile", "--norc", "-euo", "pipefail", "-c", script],  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+                cwd=root, env=env, text=True, capture_output=True, timeout=5, check=False,
             )
             require((result.returncode == 0) == success, (name, result.stderr))
             expected = f"gomodcache={mod.removesuffix(chr(13))}\ngocache={build.removesuffix(chr(13))}\n" if success else ""
